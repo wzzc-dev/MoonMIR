@@ -109,3 +109,162 @@ test "x86_64 fib add with dst == rhs parks rhs in r11" {
   assert_true(text.contains("movl %edi, %r11d"))
   assert_true(text.contains("addl %r11d, %edi"))
 }
+
+///|
+/// Float conversions used by the frontend (see the `%i32_to_f64`,
+/// `%i64_to_f64`, `%u64.to_f64`, `%f64_to_i32`, `%f64_to_i64`,
+/// `%f64.to_u32`, `%f32`/`%f64` cast paths in `frontend/lower.mbt`)
+/// were previously rejected by the x86_64 `cast` handler. They
+/// must now emit the SSE conversion instructions, with the
+/// unsigned 64-bit source going through the sign-correction
+/// sequence (`testq`/`js` + `addsd 2^63`).
+test "x86_64 float casts emit SSE conversions" {
+  let ctx = @IR.Context::new()
+  let mod = ctx.addModule("x86_64_casts")
+  let builder = ctx.createBuilder()
+  let i32_t = ctx.getInt32Ty()
+  let i64_t = ctx.getInt64Ty()
+  let f32_t = ctx.getFloatTy()
+  let f64_t = ctx.getDoubleTy()
+  let fty = ctx.getFunctionType(f64_t, [i32_t, i64_t, f64_t, f32_t])
+  let f = mod.addFunction(fty, "casts")
+  let entry = f.addBasicBlock(name="entry")
+  builder.setInsertPoint(entry)
+  let a = f.getArg(0).unwrap()
+  let b = f.getArg(1).unwrap()
+  let c = f.getArg(2).unwrap()
+  let d = f.getArg(3).unwrap()
+  // Store every cast result so none is dead-code eliminated.
+  let slot64 = builder.createAlloca(f64_t, name="slot64")
+  let slot32 = builder.createAlloca(f32_t, name="slot32")
+  let slot_i32 = builder.createAlloca(i32_t, name="slot_i32")
+  let slot_i64 = builder.createAlloca(i64_t, name="slot_i64")
+  // i32 -> f64, i64 -> f64 (signed), u64 -> f64 (unsigned).
+  let _ = builder.createStore(
+    builder.createSIToFP(a, f64_t, name="si32"),
+    slot64,
+  )
+  let _ = builder.createStore(
+    builder.createSIToFP(b, f64_t, name="si64"),
+    slot64,
+  )
+  let _ = builder.createStore(
+    builder.createUIToFP(b, f64_t, name="ui64"),
+    slot64,
+  )
+  // f64 -> i32, f64 -> i64, f64 -> u32, f32 -> f64, f64 -> f32.
+  let _ = builder.createStore(
+    builder.createFPToSI(c, i32_t, name="f64_i32"),
+    slot_i32,
+  )
+  let _ = builder.createStore(
+    builder.createFPToSI(c, i64_t, name="f64_i64"),
+    slot_i64,
+  )
+  let _ = builder.createStore(
+    builder.createFPToUI(c, i32_t, name="f64_u32"),
+    slot_i32,
+  )
+  let _ = builder.createStore(
+    builder.createFPExt(d, f64_t, name="f32_f64"),
+    slot64,
+  )
+  let _ = builder.createStore(
+    builder.createFPTrunc(c, f32_t, name="f64_f32"),
+    slot32,
+  )
+  let _ = builder.createRet(c)
+
+  let asm_mod = compile(mod) catch { _ => panic() }
+  let text = asm_mod.to_string()
+  // GAS spells the 64-bit-source form `cvtsi2sd %rdi, %xmm0`
+  // (no `q` suffix; the width comes from the operand).
+  assert_true(text.contains("cvtsi2sd"))
+  assert_true(text.contains("cvtsi2sd %r"))
+  // Unsigned 64-bit conversion: sign test + correction add.
+  assert_true(text.contains("testq"))
+  assert_true(text.contains("addsd"))
+  // 32- and 64-bit destinations: `cvttsd2si %xmm0, %edi` vs
+  // `cvttsd2si %xmm0, %rdi`.
+  assert_true(text.contains("cvttsd2si %xmm"))
+  assert_true(text.contains("cvttsd2si %xmm") && text.contains(", %r"))
+  assert_true(text.contains("cvtss2sd"))
+  assert_true(text.contains("cvtsd2ss"))
+}
+
+///|
+/// ABI/GC-drop test: the frontend emits heap-object
+/// destruction as a plain extern `moonbit_decref(ptr)` call
+/// (see `Lowerer::emit_decref` in `frontend/lower.mbt`), and
+/// 8-argument functions push their 7th/8th arguments on the
+/// caller's stack. Both must survive the pipeline: the
+/// decref call has to reach the assembly as a `call
+/// moonbit_decref`, and the stack arguments must be loaded
+/// from above the frame (the `movslq 48(%rsp)` shape the
+/// smoke test already pins).
+test "x86_64 ABI: decref extern call and 8-arg stack parameters" {
+  let ctx = @IR.Context::new()
+  let mod = ctx.addModule("x86_64_abi_gc")
+  let builder = ctx.createBuilder()
+  let i32_t = ctx.getInt32Ty()
+  let void_t = ctx.getVoidTy()
+  let ptr_t = ctx.getPtrTy()
+  let decref_fty = ctx.getFunctionType(void_t, [ptr_t])
+  let _ = mod.addFunction(decref_fty, "moonbit_decref")
+  let fty8 = ctx.getFunctionType(i32_t, [
+    i32_t, i32_t, i32_t, i32_t, i32_t, i32_t, i32_t, i32_t,
+  ])
+  let f = mod.addFunction(fty8, "drop_then_sum")
+  let entry = f.addBasicBlock(name="entry")
+  builder.setInsertPoint(entry)
+  let p0 = f.getArg(0).unwrap()
+  let p6 = f.getArg(6).unwrap()
+  let p7 = f.getArg(7).unwrap()
+  let slot = builder.createAlloca(i32_t, name="slot")
+  let _ = builder.createStore(p0, slot)
+  let v = builder.createLoad(i32_t, slot, name="v")
+  // Drop the heap object (extern, void-returning runtime
+  // call): the decref takes the heap pointer, which the
+  // frontend passes as a `ptr` argument of its own.
+  let _ = builder.createCall(mod.getFunction("moonbit_decref").unwrap(), [
+    builder.createAlloca(i32_t, name="obj"),
+  ])
+  let s = builder.createAdd(v, builder.createAdd(p6, p7, name="stack_sum"))
+  let _ = builder.createRet(s)
+
+  let asm_mod = compile(mod) catch { _ => panic() }
+  let text = asm_mod.to_string()
+  assert_true(text.contains("call moonbit_decref"))
+  // Stack arguments (7th/8th) are loaded from offsets above
+  // the frame (56 bytes here), past the return address and
+  // the frame size.
+  assert_true(text.contains("movslq 64(%rsp)"))
+  assert_true(text.contains("movslq 72(%rsp)"))
+}
+
+///|
+/// White-box check of the `UIToFP(64, 64)` correction sequence:
+/// a value >= 2^63 must get `2^63` added back, while the fast
+/// path keeps the plain `cvtsi2sd` conversion. This is the
+/// shape the `64, 64` arm of `cast` emits.
+test "x86_64 UIToFP(64, 64) corrects values >= 2^63" {
+  // `cast` maps physical registers, so build the instruction
+  // with argument registers directly (no allocation round).
+  let mod = @MoonMIR.Module::new(@MoonMIR.ArchConfig::x86_64())
+  let func = mod.add_function("uitofp64", [], false)
+  let entry = func.append_basic_block("entry")
+  let inst = @MoonMIR.Instruction::new(
+    @MoonMIR.Cast(@MoonMIR.UIToFP(64, 64)),
+    [@MoonMIR.Operand::FRegister(@MoonMIR.FAReg(0))],
+    [@MoonMIR.Operand::IRegister(@MoonMIR.AReg(0))],
+    entry,
+  )
+  entry.push(inst)
+  let asm = cast(inst, @MoonMIR.UIToFP(64, 64)) catch { _ => panic() }
+  let text = asm.map(a => a.to_string()).join("\n")
+  assert_true(text.contains("testq"))
+  assert_true(text.contains("cvtsi2sd"))
+  assert_true(text.contains("addsd"))
+  assert_true(text.contains("js"))
+  assert_true(text.contains("jns") || text.contains("jmp"))
+}

@@ -1,4 +1,26 @@
 ///|
+/// Guard test: `Intrinsic` instructions are unreachable from
+/// the frontend (every `#intrinsic` is expanded by
+/// `frontend/lower.mbt` into ordinary LLVM IR), so legalize
+/// must keep rejecting them loudly instead of inventing
+/// semantics for an opcode no producer emits.
+test "legalize rejects Intrinsic instructions" {
+  let mod = Module::new(ArchConfig::x86_64())
+  let func = mod.add_function("intrinsic_guard", [], false)
+  let entry = func.append_basic_block("entry")
+  let inst = Instruction::new(Intrinsic("%v128.v128_and"), [], [], entry)
+  entry.push(inst)
+  let raised = try {
+    let _ = inst.legalize()
+    false
+  } catch {
+    LegalizeError(_) => true
+    _ => false
+  }
+  assert_true(raised)
+}
+
+///|
 /// Regression test for the fp-relative `IMove` legalization gap
 /// that blocked the x86_64 acceptance program. After register
 /// allocation, a value can be materialized from a frame slot

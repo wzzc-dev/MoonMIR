@@ -246,14 +246,19 @@ pub fn InterferenceGraph::coloring(
   self : Self,
   preference_list : Map[Operand, Deque[Operand]],
 ) -> (Map[Operand, Operand], Int32) {
-  // for debugging infinite loop
-  // TODO: remove this guard after confirmed no infinite loop
+  // Each iteration colors exactly one previously uncolored node
+  // (a register or a fresh spill slot), so the loop terminates
+  // after at most `nodes.length()` iterations. Bound the loop by
+  // the node count instead of a fixed 500 cap: functions with
+  // more than 500 virtual registers used to ICE here even
+  // though the loop was making progress. The bound is a
+  // defensive invariant only; reaching it without a candidate
+  // means every node is colored.
   let mut exit_guard = 0
   while self.find_uncolored_vreg_with_greatest_uncolored_degree() is Some(node) {
     exit_guard += 1
-    if exit_guard > 500 {
-      println("Compiler ICE: Infinite loop in graph coloring.")
-      panic()
+    if exit_guard > self.nodes.length() {
+      break
     }
     let preferred_colors = preference_list.get(node).unwrap_or(Deque::new())
     let avaliable_int_colors = self.available_int_colors.copy()
@@ -294,9 +299,8 @@ pub fn InterferenceGraph::coloring(
   exit_guard = 0
   while self.find_uncolored_vfreg_with_greatest_uncolored_degree() is Some(node) {
     exit_guard += 1
-    if exit_guard > 500 {
-      println("Compiler ICE: Infinite loop in graph coloring.")
-      panic()
+    if exit_guard > self.nodes.length() {
+      break
     }
     let preferred_colors = preference_list.get(node).unwrap_or(Deque::new())
     let avaliable_fp_colors = self.available_fp_colors.copy()

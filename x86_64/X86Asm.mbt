@@ -338,6 +338,26 @@ pub(all) enum X86Asm {
   // an xmm register (movq): the low 64 bits are copied.
   MovqGprFreg(Reg, FReg)
   MovqFregGpr(FReg, Reg)
+  // Integer <-> floating-point conversions (SSE). The `s`/`q`
+  // suffix selects the 32-/64-bit source (integer) or
+  // destination (integer) operand; `cvtt` truncates toward
+  // zero, matching LLVM's FPToSI/FPToUI rounding.
+  Cvtsi2ss(FReg, Reg) // cvtsi2ss: 32-bit int -> float
+  Cvtsi2sd(FReg, Reg) // cvtsi2sd: 32-bit int -> double
+  Cvtsi2ssq(FReg, Reg) // cvtsi2ss: 64-bit int -> float
+  Cvtsi2sdq(FReg, Reg) // cvtsi2sd: 64-bit int -> double
+  Cvttss2si(Reg, FReg) // cvttss2si: float -> 32-bit int
+  Cvttss2siq(Reg, FReg) // cvttss2si: float -> 64-bit int
+  Cvttsd2si(Reg, FReg) // cvttsd2si: double -> 32-bit int
+  Cvttsd2siq(Reg, FReg) // cvttsd2si: double -> 64-bit int
+  // Float <-> float conversions.
+  Cvtss2sd(FReg, FReg) // cvtss2sd: float -> double
+  Cvtsd2ss(FReg, FReg) // cvtsd2ss: double -> float
+  // `testq` (sign test for the UIToFP(64,64) correction) and
+  // the sign conditional jumps used by that sequence.
+  Testq(Reg, Reg)
+  Js(String)
+  Jns(String)
 }
 
 ///|
@@ -483,6 +503,21 @@ pub impl Show for X86Asm with fn output(self, logger) {
     Ucomisd(a, b) => "ucomisd \{b}, \{a}"
     MovqGprFreg(src, dst) => "movq \{src}, \{dst}"
     MovqFregGpr(src, dst) => "movq \{src}, \{dst}"
+    Cvtsi2ss(dst, src) => "cvtsi2ss " + src.show32() + ", " + dst.to_string()
+    Cvtsi2sd(dst, src) => "cvtsi2sd " + src.show32() + ", " + dst.to_string()
+    Cvtsi2ssq(dst, src) => "cvtsi2ss \{src}, \{dst}"
+    Cvtsi2sdq(dst, src) => "cvtsi2sd \{src}, \{dst}"
+    Cvttss2si(dst, src) => "cvttss2si " + src.to_string() + ", " + dst.show32()
+    Cvttss2siq(dst, src) =>
+      "cvttss2si " + src.to_string() + ", " + dst.to_string()
+    Cvttsd2si(dst, src) => "cvttsd2si " + src.to_string() + ", " + dst.show32()
+    Cvttsd2siq(dst, src) =>
+      "cvttsd2si " + src.to_string() + ", " + dst.to_string()
+    Cvtss2sd(dst, src) => "cvtss2sd \{src}, \{dst}"
+    Cvtsd2ss(dst, src) => "cvtsd2ss \{src}, \{dst}"
+    Testq(a, b) => "testq \{b}, \{a}"
+    Js(label) => "js \{label}"
+    Jns(label) => "jns \{label}"
     Asciz(s) => ".asciz \"\{s}\""
     Byte(b) => ".byte \{b}"
     Half(h) => ".half \{h}"

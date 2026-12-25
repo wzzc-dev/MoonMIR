@@ -664,13 +664,21 @@ pub fn translate_llvm_inst(
     ReturnInst(ret_inst) => translate_llvm_return_inst(ret_inst, builder, func)
     CallInst(call_inst) => translate_llvm_call_inst(call_inst, builder, func)
     PHINode(phi_node) => translate_llvm_phi_node(phi_node, func)
+    // `ExtractValueInst`/`InsertValueInst` are unreachable from
+    // the frontend: `frontend/lower.mbt` never calls
+    // `createExtractValue`/`createInsertValue` (grep-verified),
+    // and aggregate values flow through `LoadInst` ->
+    // `MemGroup` bindings instead. Keep the explicit guard so a
+    // future producer fails loudly here instead of silently
+    // mis-translating; do not blanket-implement aggregate
+    // register materialization without a demonstrated emitter.
     ExtractValueInst(_) =>
       raise IRTranslateError(
-        "Translation for LLVM instruction \{llvm_inst} is not implemented",
+        "ExtractValueInst is not emitted by the frontend; translation not implemented: \{llvm_inst}",
       )
     InsertValueInst(_) =>
       raise IRTranslateError(
-        "Translation for LLVM instruction \{llvm_inst} is not implemented",
+        "InsertValueInst is not emitted by the frontend; translation not implemented: \{llvm_inst}",
       )
   }
 }
@@ -2127,6 +2135,12 @@ pub fn translate_llvm_gep_inst(
       )
       ignore(minsts..push(inst1)..push(inst2))
     }
+    // Only `Imm` and `IRegister` first indices are handled. The
+    // frontend only ever emits constant `i32` indices
+    // (`createGEP(ptr, ty, [getConstInt32(...)])` at every
+    // `lower.mbt` call site), so `Mem`/`Label`/`MemLoc` first
+    // indices are unreachable; keep the guard rather than
+    // inventing untested address arithmetic.
     _ =>
       raise IRTranslateError(
         "GetElementPtrInst: unsupported first index operand in GEP translation",
@@ -2196,6 +2210,10 @@ pub fn translate_llvm_gep_inst(
       minsts.push(inst)
       continue (elem_type.asTypeEnum(), rest_indices)
     }
+    // The loop only accepts `Imm`/`IRegister` indices against
+    // `ArrayType`/`StructType` pointees (the only shapes the
+    // frontend emits; see the first-index guard above). Any
+    // other type or index form is unreachable and raises.
     (t, indices) =>
       raise IRTranslateError(
         "GetElementPtrInst: unsupported type or indices in GEP translation: \{t}, \{indices}",
@@ -2205,18 +2223,25 @@ pub fn translate_llvm_gep_inst(
 }
 
 ///|
+/// `SelectInst` is unreachable from the frontend: `lower.mbt`
+/// never calls `createSelect` (grep-verified) and instead lowers
+/// every conditional value through a conditional branch plus a
+/// `PHI` merge (see the `SelectInst` mentions in `lower.mbt`,
+/// e.g. `hex_digit_value`). A future `createSelect` emitter must
+/// land its translation (branch + PHI, or a native select once
+/// `ArchConfig.support_select` is true) together with a test
+/// before this guard is relaxed.
 pub fn translate_llvm_select_inst(
   llvm_inst : @IR.SelectInst,
   builder : IRBuilder,
   func : Function,
   data_layout : @IR.DataLayout,
 ) -> Array[Instruction] raise MIRError {
-  raise IRTranslateError("SelectInst translation not implemented yet")
-  ignore(llvm_inst)
-  ignore(builder)
-  ignore(func)
-  ignore(data_layout)
-  []
+  // The parameters are unused: this guard rejects the
+  // instruction before any translation work begins.
+  raise IRTranslateError(
+    "SelectInst translation not implemented (frontend lowers selects to branch + PHI): \{llvm_inst}",
+  )
 }
 
 ///|

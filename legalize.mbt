@@ -46,8 +46,17 @@ pub fn Instruction::legalize(
     Nop => [self]
     LoadAddr => self.legalize_load_addr(builder)
     Cast(_) => self.legalize_cast(builder)
-    Intrinsic(_) => raise LegalizeError("Unimplmented Intrinsic legalize Yet")
-    op => raise LegalizeError("Unimplmented \{op} Yet")
+    // `Intrinsic` is unreachable from the frontend: every
+    // `#intrinsic` declaration is expanded by `frontend/lower.mbt`
+    // into ordinary LLVM IR (e.g. `%v128.*` templates,
+    // `%fixedarray.*` blit/fill sequences, `%f64_to_u64` via the
+    // `mb_f64_to_u64` runtime helper), and no code path builds a
+    // MoonMIR `Intrinsic` instruction. This arm is a guard against
+    // a future producer, not a gap to fill with blanket support:
+    // a new intrinsic must first be shown to be emitted, then
+    // legalized (and tested) on its own merits.
+    Intrinsic(_) => raise LegalizeError("Unimplemented Intrinsic legalize Yet")
+    op => raise LegalizeError("Unimplemented \{op} Yet")
   }
 }
 

@@ -141,6 +141,75 @@ test "previous-round spill slots are never reused as free colors" {
 }
 
 ///|
+/// Regression test for the 500-iteration coloring ICE: the old
+/// loop panicked once `exit_guard > 500`, even though every
+/// iteration colors one node. A function with more than 500
+/// virtual registers therefore ICE'd despite making progress.
+/// The loop is now bounded by the node count, so 600
+/// independent nodes must all be colored (and 600 independent
+/// float nodes likewise) without panicking.
+test "coloring handles more than 500 uncolored nodes" {
+  let graph = InterferenceGraph::new(ArchConfig::debug(), 0)
+  let int_nodes : Array[Operand] = []
+  for i in 0..<600 {
+    let node = IRegister(VReg(i))
+    int_nodes.push(node)
+    graph.add_node(node)
+  }
+  let fp_nodes : Array[Operand] = []
+  for i in 0..<600 {
+    let node = FRegister(VFReg(i))
+    fp_nodes.push(node)
+    graph.add_node(node)
+  }
+  let (colors, _) = graph.coloring(Map([]))
+  for node in int_nodes {
+    assert_true(colors.contains(node))
+  }
+  for node in fp_nodes {
+    assert_true(colors.contains(node))
+  }
+}
+
+///|
+/// High-pressure coloring: 600 pairwise-interfering integer
+/// virtual registers with only one available color must not
+/// panic and must spill all but one node into distinct fresh
+/// slots (starting at offset 0, advancing by 8 bytes).
+test "high-pressure interference spills all but one node" {
+  let graph = InterferenceGraph::new(ArchConfig::debug(), 0)
+  graph.available_int_colors.clear()
+  graph.available_int_colors.add(IRegister(AReg(0)))
+  let nodes : Array[Operand] = []
+  for i in 0..<600 {
+    let node = IRegister(VReg(i))
+    nodes.push(node)
+    graph.add_node(node)
+  }
+  for i in 0..<600 {
+    for j in (i + 1)..<600 {
+      graph.add_edge(nodes[i], nodes[j])
+    }
+  }
+  let (colors, spills) = graph.coloring(Map([]))
+  assert_eq(spills, 599)
+  let mut register_count = 0
+  let mut spill_slots : Set[Int64] = Set::new()
+  for node in nodes {
+    match colors[node] {
+      IRegister(_) => register_count += 1
+      Mem(FramePtrPrim, offset) => {
+        assert_true(!spill_slots.contains(offset))
+        spill_slots.add(offset)
+      }
+      _ => panic()
+    }
+  }
+  assert_eq(register_count, 1)
+  assert_eq(spill_slots.length(), 599)
+}
+
+///|
 test "interfering physical registers force distinct spill slots" {
   let graph = InterferenceGraph::new(ArchConfig::debug(), 0)
   let int_node = IRegister(VReg(0))

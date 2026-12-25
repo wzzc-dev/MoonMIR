@@ -1364,14 +1364,96 @@ fn loadaddr(inst : @MoonMIR.Instruction) -> Array[X86Asm] raise MIRToX86Error {
 /// Casts. Integer conversions use the x86-64 width rules:
 /// writing a 32-bit register zero-extends, `movslq` sign-
 /// extends, and the shift-pair sign-extends narrower values.
-/// Float conversions are not part of the skeleton scope and
-/// raise, listing the gap.
+/// Float conversions use the SSE `cvtsi2s*`/`cvtt*2si`/
+/// `cvt*2s*` family; the unsigned 64-bit `UIToFP(64,*)`
+/// forms need a sign-correction sequence (see
+/// `ui_to_fp_64`), because x86-64 has no unsigned
+/// float-conversion instructions.
 fn cast(
   inst : @MoonMIR.Instruction,
   cast_op : @MoonMIR.CastOpCode,
 ) -> Array[X86Asm] raise MIRToX86Error {
   let { defs, uses, .. } = inst
   match (cast_op, defs, uses) {
+    // Integer -> float: `cvtsi2s*` reads the signed source at
+    // the `from` width.
+    (SIToFP(from, to), [FRegister(dst)], [IRegister(src)]) => {
+      let dst_reg = FReg::from_mir_freg(dst)
+      let src_reg = Reg::from_mir_reg(src)
+      match (from, to) {
+        (32, 32) => [Cvtsi2ss(dst_reg, src_reg)]
+        (32, 64) => [Cvtsi2sd(dst_reg, src_reg)]
+        (64, 32) => [Cvtsi2ssq(dst_reg, src_reg)]
+        (64, 64) => [Cvtsi2sdq(dst_reg, src_reg)]
+        _ =>
+          raise MIRToX86Error(
+            "Unsupported cast operation \{cast_op} with defs \{defs} and uses \{uses}",
+          )
+      }
+    }
+    // Unsigned -> float: 32-bit sources fit in the signed
+    // range, so `cvtsi2s*` is exact. 64-bit sources need the
+    // sign-correction sequence (see `ui_to_fp_64`).
+    (UIToFP(from, to), [FRegister(dst)], [IRegister(src)]) => {
+      let dst_reg = FReg::from_mir_freg(dst)
+      let src_reg = Reg::from_mir_reg(src)
+      match (from, to) {
+        (32, 32) => [Cvtsi2ss(dst_reg, src_reg)]
+        (32, 64) => [Cvtsi2sd(dst_reg, src_reg)]
+        (64, 32) =>
+          ui_to_fp_64(dst_reg, src_reg, to=32, label="uitofp32_\{inst.id}")
+        (64, 64) =>
+          ui_to_fp_64(dst_reg, src_reg, to=64, label="uitofp64_\{inst.id}")
+        _ =>
+          raise MIRToX86Error(
+            "Unsupported cast operation \{cast_op} with defs \{defs} and uses \{uses}",
+          )
+      }
+    }
+    // Float -> signed integer: `cvtt*2si` truncates toward
+    // zero, matching LLVM FPToSI. A 32-bit destination uses
+    // the 32-bit form (which also zero-extends the upper half).
+    (FPToSI(from, to), [IRegister(dst)], [FRegister(src)]) => {
+      let dst_reg = Reg::from_mir_reg(dst)
+      let src_reg = FReg::from_mir_freg(src)
+      match (from, to) {
+        (32, 32) => [Cvttss2si(dst_reg, src_reg)]
+        (32, 64) => [Cvttss2siq(dst_reg, src_reg)]
+        (64, 32) => [Cvttsd2si(dst_reg, src_reg)]
+        (64, 64) => [Cvttsd2siq(dst_reg, src_reg)]
+        _ =>
+          raise MIRToX86Error(
+            "Unsupported cast operation \{cast_op} with defs \{defs} and uses \{uses}",
+          )
+      }
+    }
+    // Float -> unsigned integer: x86-64 has no unsigned
+    // conversion. The frontend saturates before every
+    // `FPToUI` (see `lower.mbt`'s `*_saturate` paths), so the
+    // value is in `[0, 2^to)` and the signed 64-bit truncating
+    // conversion is exact; a 32-bit destination then keeps the
+    // low 32 bits. `FPToUI(64,64)` never reaches here —
+    // `f64.to_u64` goes through the `mb_f64_to_u64` runtime
+    // helper — but the 64-bit form is kept for completeness.
+    (FPToUI(from, to), [IRegister(dst)], [FRegister(src)]) => {
+      let dst_reg = Reg::from_mir_reg(dst)
+      let src_reg = FReg::from_mir_freg(src)
+      match (from, to) {
+        (32, 32) => [Cvttss2si(dst_reg, src_reg)]
+        (32, 64) => [Cvttss2siq(dst_reg, src_reg)]
+        (64, 32) => [Cvttsd2siq(R11, src_reg), Movl(dst_reg, R11)]
+        (64, 64) => [Cvttsd2siq(dst_reg, src_reg)]
+        _ =>
+          raise MIRToX86Error(
+            "Unsupported cast operation \{cast_op} with defs \{defs} and uses \{uses}",
+          )
+      }
+    }
+    // Float <-> float.
+    (FPExt(32, 64), [FRegister(dst)], [FRegister(src)]) =>
+      [Cvtss2sd(FReg::from_mir_freg(dst), FReg::from_mir_freg(src))]
+    (FPTrunc(64, 32), [FRegister(dst)], [FRegister(src)]) =>
+      [Cvtsd2ss(FReg::from_mir_freg(dst), FReg::from_mir_freg(src))]
     (Trunc(from, to), [IRegister(dst)], [IRegister(src)]) => {
       let dst_reg = Reg::from_mir_reg(dst)
       let src_reg = Reg::from_mir_reg(src)
@@ -1441,6 +1523,45 @@ fn cast(
         "Unsupported cast operation \{cast_op} with defs \{defs} and uses \{uses}",
       )
   }
+}
+
+///|
+/// `UIToFP(64, to)`: convert an unsigned 64-bit integer to a
+/// float/double. `cvtsi2s*` reads the source as signed, so
+/// values >= 2^63 come out negated; the correction adds 2^63
+/// back (as a float constant materialized in the keeped float
+/// temporary `FTReg(3)`/xmm11) exactly when the sign bit is
+/// set. `testq`/`js` take the correction branch only for the
+/// negative case; the label is unique per instruction id.
+fn ui_to_fp_64(
+  dst : FReg,
+  src : Reg,
+  to~ : Int32,
+  label~ : String,
+) -> Array[X86Asm] raise MIRToX86Error {
+  let conv = if to == 32 { Cvtsi2ssq(dst, src) } else { Cvtsi2sdq(dst, src) }
+  let mask : Int64 = if to == 32 {
+    0x4F000000L // 2^63 as a float bit pattern (low 32 bits)
+  } else {
+    0x43E0000000000000L // 2^63 as a double bit pattern
+  }
+  let keep = FReg::from_mir_freg(@MoonMIR.FRegister::FTReg(3))
+  [
+    Testq(src, src),
+    Js(label),
+    conv,
+    Jmp(label + "_done"),
+    Label(label),
+    MovqImm(R11, mask),
+    MovqGprFreg(R11, keep),
+    conv,
+    if to == 32 {
+      Addss(dst, keep)
+    } else {
+      Addsd(dst, keep)
+    },
+    Label(label + "_done"),
+  ]
 }
 
 ///|
