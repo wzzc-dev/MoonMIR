@@ -1,6 +1,6 @@
 # MoonMIR
 
-MoonMIR is a compiler backend for [MoonLLVM](https://github.com/Kaida-Amethyst/MoonLLVM), designed to translate MoonLLVM's intermediate representation (IR) into assembly code. The entire project is written in MoonBit, ensuring seamless integration with the MoonBit ecosystem. Currently, MoonMIR supports `riscv64` and `aarch64` as compilation targets.
+MoonMIR is a compiler backend for [MoonLLVM](https://github.com/Kaida-Amethyst/MoonLLVM), designed to translate MoonLLVM's intermediate representation (IR) into assembly code. The entire project is written in MoonBit, ensuring seamless integration with the MoonBit ecosystem. Currently, MoonMIR supports `riscv64`, `aarch64` and `x86_64` as compilation targets (x86_64 backend added in the wzzc-dev fork; upstream moonbitlang/MoonMIR does not yet include it — see MODIFICATIONS.md).
 
 [中文版](#zh-cn)
 
@@ -8,7 +8,7 @@ MoonMIR is a compiler backend for [MoonLLVM](https://github.com/Kaida-Amethyst/M
 
 - **Pure MoonBit:** Developed entirely in MoonBit for excellent compatibility and performance within the MoonBit environment.
 - **MoonLLVM Backend:** Acts as a compiler backend, transforming MoonLLVM IR into human-readable assembly code.
-- **Cross-Architecture Support:** Currently supports `riscv64` and `aarch64` architectures, with plans to expand.
+- **Cross-Architecture Support:** Supports `riscv64`, `aarch64` and `x86_64` architectures (x86_64 is a fork addition, not in upstream moonbitlang/MoonMIR — see MODIFICATIONS.md).
 
 ## Getting Started
 
