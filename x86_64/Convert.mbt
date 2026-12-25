@@ -1432,9 +1432,12 @@ fn cast(
     // `FPToUI` (see `lower.mbt`'s `*_saturate` paths), so the
     // value is in `[0, 2^to)` and the signed 64-bit truncating
     // conversion is exact; a 32-bit destination then keeps the
-    // low 32 bits. `FPToUI(64,64)` never reaches here —
-    // `f64.to_u64` goes through the `mb_f64_to_u64` runtime
-    // helper — but the 64-bit form is kept for completeness.
+    // low 32 bits. `FPToUI(64,64)` is unreachable from the
+    // frontend — `f64.to_u64` goes through the
+    // `mb_f64_to_u64` runtime helper — and the 64-bit arm is
+    // kept only as a same-width fallback: inputs >= 2^63
+    // would hit the `cvttsd2siq` indefinite result, so do not
+    // rely on this arm for unsigned 64-bit semantics.
     (FPToUI(from, to), [IRegister(dst)], [FRegister(src)]) => {
       let dst_reg = Reg::from_mir_reg(dst)
       let src_reg = FReg::from_mir_freg(src)
@@ -1529,10 +1532,11 @@ fn cast(
 /// `UIToFP(64, to)`: convert an unsigned 64-bit integer to a
 /// float/double. `cvtsi2s*` reads the source as signed, so
 /// values >= 2^63 come out negated; the correction adds 2^63
-/// back (as a float constant materialized in the keeped float
-/// temporary `FTReg(3)`/xmm11) exactly when the sign bit is
-/// set. `testq`/`js` take the correction branch only for the
-/// negative case; the label is unique per instruction id.
+/// back (as a float constant materialized in a keeped float
+/// temporary, `FTReg(2)` or `FTReg(3)`, whichever is not `dst`)
+/// exactly when the sign bit is set. `testq`/`js` take the
+/// correction branch only for the negative case; the label is
+/// unique per instruction id.
 fn ui_to_fp_64(
   dst : FReg,
   src : Reg,
@@ -1541,11 +1545,20 @@ fn ui_to_fp_64(
 ) -> Array[X86Asm] raise MIRToX86Error {
   let conv = if to == 32 { Cvtsi2ssq(dst, src) } else { Cvtsi2sdq(dst, src) }
   let mask : Int64 = if to == 32 {
-    0x4F000000L // 2^63 as a float bit pattern (low 32 bits)
+    0x5F000000L // 2^63 as a float bit pattern (exponent 190)
   } else {
     0x43E0000000000000L // 2^63 as a double bit pattern
   }
-  let keep = FReg::from_mir_freg(@MoonMIR.FRegister::FTReg(3))
+  // The correction constant must not land in `dst` itself: if
+  // `dst` is the keeped temp, `Addss(dst, keep)` would double
+  // the just-converted value instead of adding the constant.
+  // `FTReg(2)`/`FTReg(3)` are both keeped float temps, so pick
+  // the one that differs from `dst`.
+  let keep = if dst == FReg::from_mir_freg(@MoonMIR.FRegister::FTReg(3)) {
+    FReg::from_mir_freg(@MoonMIR.FRegister::FTReg(2))
+  } else {
+    FReg::from_mir_freg(@MoonMIR.FRegister::FTReg(3))
+  }
   [
     Testq(src, src),
     Js(label),

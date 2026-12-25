@@ -268,3 +268,38 @@ test "x86_64 UIToFP(64, 64) corrects values >= 2^63" {
   assert_true(text.contains("js"))
   assert_true(text.contains("jns") || text.contains("jmp"))
 }
+
+///|
+/// White-box check of the `UIToFP(64, 32)` correction: the
+/// constant materialized for the >= 2^63 branch must be the
+/// float bit pattern of 2^63 (`0x5F000000`), not 2^31
+/// (`0x4F000000`), and the correction must be an `addss`
+/// (float), not `addsd`.
+test "x86_64 UIToFP(64, 32) uses the 2^63 float constant" {
+  let mod = @MoonMIR.Module::new(@MoonMIR.ArchConfig::x86_64())
+  let func = mod.add_function("uitofp64f32", [], false)
+  let entry = func.append_basic_block("entry")
+  let inst = @MoonMIR.Instruction::new(
+    @MoonMIR.Cast(@MoonMIR.UIToFP(64, 32)),
+    [@MoonMIR.Operand::FRegister(@MoonMIR.FAReg(0))],
+    [@MoonMIR.Operand::IRegister(@MoonMIR.AReg(0))],
+    entry,
+  )
+  entry.push(inst)
+  let asm = cast(inst, @MoonMIR.UIToFP(64, 32)) catch { _ => panic() }
+  let mut found_mask = false
+  for a in asm {
+    match a {
+      MovqImm(_, imm) => {
+        assert_eq(imm, 0x5F000000L)
+        found_mask = true
+      }
+      _ => ()
+    }
+  }
+  assert_true(found_mask)
+  let text = asm.map(a => a.to_string()).join("\n")
+  assert_true(text.contains("cvtsi2ss"))
+  assert_true(text.contains("addss"))
+  assert_true(!text.contains("addsd"))
+}
